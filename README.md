@@ -32,6 +32,12 @@ the kernel. Outside `cairo serve` (the console, PHP-FPM, your tests) the
 runtime is Symfony's own, so the same front controller and `bin/console` keep
 working everywhere. It needs Cairo 0.6 or later (with `Cairo\App::serve()`).
 
+[A Symfony app on Cairo](https://cairophp.github.io/docs/docs.html#symfony)
+is a guide that builds one step by step, and
+[Frameworks](https://cairophp.github.io/docs/docs.html#frameworks) in
+Cairo's documentation has the details. The package's tests run on Cairo
+0.13.1.
+
 ## Options
 
 From `APP_RUNTIME_OPTIONS` (JSON) or `extra.runtime` in `composer.json`, next
