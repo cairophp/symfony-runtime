@@ -15,8 +15,10 @@ use Symfony\Component\Runtime\SymfonyRuntime;
  * anywhere else (the console, PHP-FPM, tests).
  *
  * Its options (APP_RUNTIME_OPTIONS, or extra.runtime in composer.json):
- * listen (':8080'), concurrency ('isolated', or 'fibers' for an app known to
- * be fiber-safe), threads, max_requests, and Symfony's own.
+ * listen (':8080'), concurrency ('fibers', the default, or 'isolated'),
+ * in_flight (8: the requests a thread has under way in fiber mode, each
+ * with a kernel of its own), timeout (30: the seconds a request may take),
+ * threads, max_requests, and Symfony's own.
  */
 final class Runtime extends SymfonyRuntime
 {

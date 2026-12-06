@@ -1,7 +1,7 @@
 {
     "name": "cairophp/symfony-runtime",
     "description": "Serve a Symfony app on the Cairo application server through its own front controller, with Symfony's Runtime component",
-    "type": "library",
+    "type": "symfony-bundle",
     "license": "Apache-2.0",
     "keywords": [
         "symfony",

@@ -6,9 +6,15 @@ namespace Cairo\Symfony;
 
 use Cairo\App;
 use Cairo\Context;
+use Cairo\Context\Canceled;
 use Cairo\Http\Adapter;
 use Cairo\Http\Request;
 use Cairo\Http\Response;
+use Cairo\Middleware;
+use Cairo\Symfony\DependencyInjection\SessionPass;
+use Cairo\Symfony\Session\StorageFactory;
+use Symfony\Component\HttpFoundation\Request as SymfonyRequest;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\HttpKernel\KernelInterface;
 use Symfony\Component\HttpKernel\TerminableInterface;
@@ -34,71 +40,183 @@ final class Runner implements RunnerInterface
 
     public function run(): int
     {
-        $app = (new App())->concurrency((string) ($this->options['concurrency'] ?? 'isolated'));
+        if (!method_exists(Context::class, 'withoutCancel')) {
+            throw new \LogicException('Cairo\\Symfony\\Runtime needs Cairo 0.12 or later');
+        }
+        $fibers = $this->fibers();
+        $app = (new App())->concurrency($fibers ? 'fibers' : (string) ($this->options['concurrency'] ?? 'isolated'));
         if (isset($this->options['threads'])) {
             $app->threads($this->options['threads']);
         }
         if (isset($this->options['max_requests'])) {
             $app->maxRequests((int) $this->options['max_requests']);
         }
+        if ($fibers) {
+            // Each request in flight has a kernel of its own, which the thread keeps.
+            $app->maxInFlight(max(1, (int) ($this->options['in_flight'] ?? 8)));
+            StorageFactory::sideBySide();
+        }
+        $timeout = (float) ($this->options['timeout'] ?? 30);
+        if (!is_finite($timeout) || $timeout <= 0) {
+            throw new \InvalidArgumentException("Cairo\\Symfony\\Runtime: timeout is {$timeout}: it takes the seconds a request may take, more than 0");
+        }
         $http = $app->http((string) ($this->options['listen'] ?? ':8080'));
+        $http->use(Middleware::timeout($timeout));
         $public = ($this->options['project_dir'] ?? dirname((string) $_SERVER['SCRIPT_FILENAME'], 2)) . '/public';
         if (is_dir($public)) {
             $http->publicDir($public);
         }
-        if (!$app->isolated()) {
-            $this->refuseSessions();
-        }
-        $http->fallback($app->isolated() ? $this->kernel : $this->kernels());
+        $http->fallback($this->kernels($timeout));
         $app->serve();
         return 0;
     }
 
     /**
-     * Symfony's sessions are PHP's, one per thread: in fiber mode the
-     * requests in flight on a thread would share one, a user's with
-     * another's.
+     * Whether the thread serves its requests side by side, each in a fiber:
+     * the default, and what `concurrency: fibers` asks for. An app whose
+     * sessions are PHP's own cannot be served so, because PHP has one
+     * session for a thread: by default it is served in isolated mode, which
+     * the log says once, and with `concurrency: fibers` it is refused.
      */
-    private function refuseSessions(): void
+    private function fibers(): bool
     {
-        if (!$this->kernel instanceof KernelInterface) {
+        $asked = $this->options['concurrency'] ?? null;
+        if ($asked !== null && $asked !== 'fibers') {
+            return false;
+        }
+        $why = $this->phpSessions();
+        if ($why === null) {
+            return true;
+        }
+        if ($asked === 'fibers') {
+            throw new \LogicException("Cairo\\Symfony\\Runtime: concurrency \"fibers\" cannot serve this app: {$why}");
+        }
+        $this->once("Cairo\\Symfony\\Runtime: serving in isolated mode: {$why}. The runtime option \"concurrency\": \"isolated\" asks for this mode and ends this notice");
+        return false;
+    }
+
+    /**
+     * Logs a line once for the server: each of its threads runs the front
+     * controller, and so does the run that declares the server. The cache
+     * directory remembers which process has said it.
+     */
+    private function once(string $line): void
+    {
+        $file = $this->kernel instanceof KernelInterface ? @fopen($this->kernel->getCacheDir() . '/cairo-runtime.notice', 'c+') : false;
+        if ($file === false) {
+            error_log($line);
             return;
         }
+        flock($file, LOCK_EX);
+        if (stream_get_contents($file) !== (string) getmypid()) {
+            ftruncate($file, 0);
+            rewind($file);
+            fwrite($file, (string) getmypid());
+            error_log($line);
+        }
+        flock($file, LOCK_UN);
+        fclose($file);
+    }
+
+    /**
+     * Why the app's sessions keep it out of fiber mode, or null when they
+     * do not: it has none, CairoSymfonyBundle gave it sessions that are
+     * their requests' own, or it names a storage factory of its own.
+     */
+    private function phpSessions(): ?string
+    {
+        if (!$this->kernel instanceof KernelInterface) {
+            return null;
+        }
         $this->kernel->boot();
-        if ($this->kernel->getContainer()->hasParameter('session.storage.options')) {
-            throw new \LogicException('Cairo\\Symfony\\Runtime: concurrency "fibers" cannot serve an app with sessions (framework.session), because PHP has one session per thread and the requests of a thread would share it. Serve it in isolated mode');
+        $container = $this->kernel->getContainer();
+        if (!$container->hasParameter('session.storage.options')) {
+            return null;
+        }
+        if (!$container->hasParameter(SessionPass::STORAGE)) {
+            return 'it has sessions (framework.session), which are PHP\'s own, one for a thread. Register Cairo\\Symfony\\CairoSymfonyBundle in config/bundles.php for sessions that requests side by side can have';
+        }
+        if ($container->getParameter(SessionPass::STORAGE) === 'php') {
+            return 'its sessions go through PHP\'s own (framework.session.storage_factory_id is session.storage.factory.php_bridge), one for a thread';
+        }
+        return null;
+    }
+
+    /**
+     * The handler of every request. Each request in flight has a kernel of
+     * its own: a kernel's services hold one request at a time. A kernel goes
+     * back to the thread's free ones after terminate(), and Symfony resets
+     * its services when it handles the next request.
+     *
+     * As under PHP-FPM, a client that leaves does not end its request in
+     * the middle of its work: the kernel runs under a context that only the
+     * request's deadline ends. A wait that ended with the client cut what
+     * it waited on (a database connection), and the kernel's next request
+     * found it dead.
+     */
+    private function kernels(float $timeout): \Closure
+    {
+        $free = [$this->kernel];
+        $factory = $this->factory;
+        return static function (Request $req, Context $client) use (&$free, $factory, $timeout): Response {
+            $whole = $client->withoutCancel(min($client->remaining(), $timeout));
+            return $whole->run(static function () use ($req, $client, &$free, $factory): Response {
+                $kernel = array_pop($free) ?? $factory();
+                $request = Adapter::toSymfony($req);
+                $response = null;
+                // Queued before the kernel runs: a request that is stopped at its deadline still ends here.
+                Context::defer(static function () use ($kernel, $request, &$response, &$free): void {
+                    try {
+                        if ($response !== null && $kernel instanceof TerminableInterface) {
+                            $kernel->terminate($request, $response);
+                        }
+                    } finally {
+                        self::endSession($request);
+                        // A kernel whose request did not come back from it is not used again.
+                        if ($response !== null) {
+                            $free[] = $kernel;
+                        }
+                    }
+                });
+                $response = $kernel->handle($request);
+                return self::send($client, $request, $response);
+            });
+        };
+    }
+
+    /**
+     * What PHP does as a request ends, however it ended: a session that is
+     * still open is written and its lock given back. Symfony saves the
+     * session before the response; this is for what was written to it
+     * afterwards, and for a request that never came to its response.
+     */
+    private static function endSession(SymfonyRequest $request): void
+    {
+        if (!$request->hasSession(true)) {
+            return;
+        }
+        try {
+            $request->getSession()->save();
+        } catch (\Throwable $e) {
+            error_log('Cairo\\Symfony\\Runtime: saving the session as its request ended: ' . $e->getMessage());
         }
     }
 
     /**
-     * A handler that gives each request in flight a kernel of its own: a
-     * kernel's services hold one request at a time. A kernel goes back to the
-     * thread's free ones after terminate(), and Symfony resets its services
-     * when it handles the next request.
+     * A streamed response and a file are sent right here, to the request's
+     * client, which only the request's own context reaches. That context
+     * ends when the client leaves, and what was writing to it stops at its
+     * next wait, as PHP stops a script that writes to a client that is gone.
      */
-    private function kernels(): \Closure
+    private static function send(Context $client, SymfonyRequest $request, SymfonyResponse $response): Response
     {
-        $free = [$this->kernel];
-        $factory = $this->factory;
-        return static function (Request $req) use (&$free, $factory): Response {
-            $kernel = array_pop($free) ?? $factory();
-            $request = Adapter::toSymfony($req);
-            try {
-                $response = $kernel->handle($request);
-            } catch (\Throwable $e) {
-                $free[] = $kernel;
+        try {
+            return $client->run(static fn (): Response => Adapter::fromSymfony($response, $request));
+        } catch (Canceled $e) {
+            if (!$client->err() instanceof Canceled) {
                 throw $e;
             }
-            Context::defer(static function () use ($kernel, $request, $response, &$free): void {
-                try {
-                    if ($kernel instanceof TerminableInterface) {
-                        $kernel->terminate($request, $response);
-                    }
-                } finally {
-                    $free[] = $kernel;
-                }
-            });
-            return Adapter::fromSymfony($response, $request);
-        };
+            return new Response($response->getStatusCode());
+        }
     }
 }
