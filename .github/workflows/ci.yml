@@ -21,3 +21,38 @@ jobs:
           tools: composer
       - run: find src tests -path tests/fixture/vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: composer validate --strict
+
+  # The tests serve a real Symfony app with the cairo binary of a release,
+  # one for each PHP that Cairo is released for.
+  server:
+    name: server (PHP ${{ matrix.php }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.3", "8.4", "8.5", "8.6"]
+    env:
+      CAIRO_VERSION: v0.13.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          tools: composer
+      - name: The cairo binary of the release
+        env:
+          ASSET: cairo-php${{ matrix.php }}-linux-amd64
+        run: |
+          set -euo pipefail
+          from="https://github.com/cairophp/cairo/releases/download/$CAIRO_VERSION"
+          mkdir "$RUNNER_TEMP/cairo"
+          cd "$RUNNER_TEMP/cairo"
+          curl -fsSL --retry 3 -O "$from/$ASSET" -O "$from/SHA256SUMS"
+          sha256sum --ignore-missing -c SHA256SUMS
+          chmod +x "$ASSET"
+          "./$ASSET" version
+          echo "CAIRO_BINARY=$RUNNER_TEMP/cairo/$ASSET" >> "$GITHUB_ENV"
+      - run: composer install --no-interaction --no-progress
+      - run: tests/fixture/setup.sh
+      # A test that skips here is a test that did not run.
+      - run: vendor/bin/phpunit --fail-on-skipped
