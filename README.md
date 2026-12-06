@@ -36,7 +36,7 @@ working everywhere. It needs Cairo 0.12 or later.
 is a guide that builds one step by step, and
 [Frameworks](https://cairophp.github.io/docs/docs.html#frameworks) in
 Cairo's documentation has the details. The package's tests run on Cairo
-0.13.1.
+0.13.2.
 
 ## Options
 
@@ -66,12 +66,18 @@ Symfony resets its services (`kernel.reset`) before its next request.
 `in_flight` bounds how many a thread has, and so the kernels and database
 connections it keeps: requests beyond it wait for a place.
 
-What a request keeps in a static property or a global is the thread's, and
-so is PHP's default locale: `Request::setLocale()` sets it for the thread
-(`Locale::setDefault()`), so a site that answers in several languages can
-format a number or a date by the locale of another request that runs on the
-same thread. Pass the locale to the formatter, or serve such a site in
-isolated mode.
+What a request keeps in a static property or a global is the thread's.
+PHP's default locale is not: `Request::setLocale()` sets it
+(`Locale::setDefault()`), and from Cairo 0.13.2 it is each request's own, so
+a site that answers in several languages formats a number or a date by the
+locale of the request it answers. On an older Cairo the default locale is
+the thread's: pass the locale to the formatter there, or serve such a site
+in isolated mode.
+
+An app that mostly waits (on its database, on other services) serves more
+with a higher `in_flight`. Each request in flight can hold a database
+connection, so a server opens up to `threads` times `in_flight` of them:
+keep that under what the database allows.
 
 ## Isolated mode
 

@@ -69,6 +69,7 @@ final class Kernel extends BaseKernel
         $routes->add('logout', '/logout')->controller('kernel::logout');
         $routes->add('slow', '/slow/{name}')->controller('kernel::slow');
         $routes->add('stream', '/stream/{name}')->controller('kernel::stream');
+        $routes->add('locale', '/locale/{locale}')->controller('kernel::locale');
     }
 
     /** Where the tests' files are: caches, sessions, the marks of slow(). */
@@ -118,6 +119,23 @@ final class Kernel extends BaseKernel
     {
         $request->getSession()->invalidate();
         return new JsonResponse(['id' => $request->getSession()->getId()]);
+    }
+
+    /**
+     * What a site in several languages does: the request's locale becomes
+     * PHP's default one (Request::setLocale()), and after a wait a formatter
+     * that names no locale reads it. "own" is the same number by the locale
+     * named, to compare with: the form itself is the ICU library's.
+     */
+    public function locale(string $locale, Request $request): JsonResponse
+    {
+        $request->setLocale($locale);
+        usleep((int) $request->query->get('wait', '0'));
+        return new JsonResponse([
+            'default' => \Locale::getDefault(),
+            'number' => (new \NumberFormatter('', \NumberFormatter::DECIMAL))->format(1234.5),
+            'own' => (new \NumberFormatter($locale, \NumberFormatter::DECIMAL))->format(1234.5),
+        ]);
     }
 
     /** Leaves a mark when it has run to its end, for a request whose client left meanwhile. */

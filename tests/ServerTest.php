@@ -59,6 +59,37 @@ final class ServerTest extends TestCase
     }
 
     /**
+     * Symfony makes a request's locale PHP's default one, which is each
+     * request's own in fiber mode from Cairo 0.13.2: a request that waited
+     * formats by its own locale, not by that of the request that ran last.
+     */
+    public function testTheDefaultLocaleIsTheRequestsOwnInFiberMode(): void
+    {
+        if (!extension_loaded('intl')) {
+            self::markTestSkipped('needs ext/intl');
+        }
+        $this->start(['concurrency' => 'fibers', 'threads' => 1, 'in_flight' => 20]);
+
+        $all = ['en_US', 'de_DE', 'fr_FR', 'de_CH', 'en_IN'];
+        $paths = $locales = [];
+        for ($i = 0; $i < 20; $i++) {
+            $locales[$i] = $all[$i % count($all)];
+            // The later a request starts, the sooner it ends: each one comes back among the others.
+            $paths[] = "/locale/{$locales[$i]}?wait=" . (600_000 - $i * 20_000);
+        }
+        [$answers] = $this->together($paths);
+
+        $forms = [];
+        foreach ($answers as $i => $answer) {
+            $seen = json_decode($answer, true);
+            self::assertSame($locales[$i], $seen['default'] ?? null, "request {$i} had another request's locale");
+            self::assertSame($seen['own'], $seen['number'], "request {$i} formatted by another request's locale");
+            $forms[$seen['own']] = true;
+        }
+        self::assertGreaterThan(1, count($forms), 'the locales write the number differently');
+    }
+
+    /**
      * The front controller ends the thread's script with exit() once the
      * runner returns: a recycled thread is still a clean end.
      */
