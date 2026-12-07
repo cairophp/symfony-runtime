@@ -129,6 +129,16 @@ its `timeout`): its work is not cut in the middle, and the kernel and its
 database connection are whole for the next request. A streamed response
 stops when its client is gone.
 
+## Coding agents
+
+From Cairo 0.15.2, `cairo skills publish --symfony`, run in the app's
+directory, writes skills for coding agents (Claude Code, Codex, Copilot,
+Cursor, Gemini CLI and others) into `.agents/skills` and `.claude/skills`:
+Cairo's own, with its documentation, and one for this runtime, so an agent knows
+how to write code that runs well on it. The skills name the binary's
+release: run the command again after each upgrade of Cairo
+([`cairo skills publish`](https://cairophp.github.io/docs/docs.html#command-line--cairo-skills-publish)).
+
 ## Tests
 
 The tests serve a small Symfony app (`tests/fixture`) with a `cairo` binary:
