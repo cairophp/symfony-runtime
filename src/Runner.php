@@ -179,7 +179,7 @@ final class Runner implements RunnerInterface
                     }
                 });
                 $response = $kernel->handle($request);
-                return self::send($client, $request, $response);
+                return self::send($client, $response);
             });
         };
     }
@@ -207,11 +207,16 @@ final class Runner implements RunnerInterface
      * client, which only the request's own context reaches. That context
      * ends when the client leaves, and what was writing to it stops at its
      * next wait, as PHP stops a script that writes to a client that is gone.
+     *
+     * The response is sent as the kernel returned it, as Symfony's own
+     * runner sends it under PHP-FPM (Response::send()): the kernel has
+     * prepared it for the request (ResponseListener), and preparing it a
+     * second time cost every request the same work again.
      */
-    private static function send(Context $client, SymfonyRequest $request, SymfonyResponse $response): Response
+    private static function send(Context $client, SymfonyResponse $response): Response
     {
         try {
-            return $client->run(static fn (): Response => Adapter::fromSymfony($response, $request));
+            return $client->run(static fn (): Response => Adapter::fromSymfony($response));
         } catch (Canceled $e) {
             if (!$client->err() instanceof Canceled) {
                 throw $e;
