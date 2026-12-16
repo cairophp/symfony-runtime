@@ -62,6 +62,8 @@ final class Kernel extends BaseKernel
     protected function configureRoutes(RoutingConfigurator $routes): void
     {
         $routes->add('hello', '/hello/{name}')->controller('kernel::hello');
+        // config/cairo.php has this path too: Cairo answers it, and this route is never reached.
+        $routes->add('beside', '/beside/{name}')->controller('kernel::hello');
         $routes->add('visit', '/visit/{name}')->controller('kernel::visit');
         $routes->add('form', '/form')->controller('kernel::form')->methods(['POST']);
         $routes->add('count', '/count')->controller('kernel::count');
