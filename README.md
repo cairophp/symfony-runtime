@@ -56,6 +56,38 @@ to Symfony's own options:
 APP_RUNTIME_OPTIONS='{"listen":":8000","in_flight":16}' cairo serve public/index.php
 ```
 
+## Routes beside the kernel's: config/cairo.php
+
+`config/cairo.php`, when the app has one, declares routes on Cairo's own HTTP
+server, beside the kernel's. It returns a function of the server, as Symfony's
+own PHP configuration files return a function of their configurator, and each
+thread calls it as it starts. That is the place for a hot route whose answer
+needs nothing of the kernel, answered by a handler in Go or Rust that is
+compiled into the cairo binary (Cairo 0.18 or later,
+[native routes](https://cairophp.github.io/docs/docs.html#native-routes)).
+The class names the language, and the name is the one the handler registered:
+
+```php
+<?php
+
+use Cairo\Http\GoRoute;
+use Cairo\Http\RustRoute;
+use Cairo\Http\Server;
+
+return static function (Server $http): void {
+    $http->get('/api/posts', new GoRoute('posts.feed'));            // cairo.Route("posts.feed", h) in Go
+    $http->get('/api/posts/{slug}', new RustRoute('posts.show'));   // route "posts.show" => show in cairo::module!
+};
+```
+
+Such a request never reaches the kernel: no firewall, listener or session
+runs for it, so the handler checks what it needs itself. A Symfony route with
+the same method and path is never reached, and the server says so in its log
+as each thread starts. The server does not start when the binary has no route
+of that name in that language (`cairo funcs` lists what it has). A PHP handler
+works there too (`fn (Cairo\Http\Request $req, Cairo\Context $ctx): Cairo\Http\Response`),
+for something the kernel has no part in, such as a health check.
+
 ## Fiber mode (the default)
 
 Each PHP thread runs several requests at once, and while one waits on I/O

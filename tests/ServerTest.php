@@ -32,6 +32,23 @@ final class ServerTest extends TestCase
     }
 
     /**
+     * config/cairo.php: Cairo answers its routes beside the kernel's, and
+     * the Symfony route of the same path is never reached, which the log
+     * says.
+     */
+    public function testConfigCairoPhpDeclaresRoutesBesideTheKernel(): void
+    {
+        $this->start([]);
+        self::assertSame([200, "cairo\n"], array_slice($this->get('/from-cairo-file'), 0, 2));
+        self::assertSame([200, "cairo 7\n"], array_slice($this->get('/beside/7'), 0, 2));
+        self::assertSame([200, "Hello cairo from Symfony\n"], array_slice($this->get('/hello/cairo'), 0, 2));
+        self::assertStringContainsString(
+            'GET /beside/{id} is answered by config/cairo.php in PHP: the Symfony route of the same path',
+            $this->server?->getOutput() . $this->server?->getErrorOutput(),
+        );
+    }
+
+    /**
      * In fiber mode each request in flight on a thread has a kernel of its
      * own: the request state in a kernel's services is not another request's.
      */

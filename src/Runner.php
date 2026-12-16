@@ -62,10 +62,11 @@ final class Runner implements RunnerInterface
         }
         $http = $app->http((string) ($this->options['listen'] ?? ':8080'));
         $http->use(Middleware::timeout($timeout));
-        $public = ($this->options['project_dir'] ?? dirname((string) $_SERVER['SCRIPT_FILENAME'], 2)) . '/public';
-        if (is_dir($public)) {
-            $http->publicDir($public);
+        $project = (string) ($this->options['project_dir'] ?? dirname((string) $_SERVER['SCRIPT_FILENAME'], 2));
+        if (is_dir($project . '/public')) {
+            $http->publicDir($project . '/public');
         }
+        CairoRoutes::load($http, $project, $this->kernel);
         $http->fallback($this->kernels($timeout));
         $app->serve();
         return 0;
