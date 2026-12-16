@@ -32,6 +32,31 @@ final class ServerTest extends TestCase
     }
 
     /**
+     * config/cairo.php: Cairo answers its routes beside the kernel's, Go one
+     * of them with no kernel, and the Symfony route of the same path is
+     * never reached, which the log says.
+     */
+    public function testConfigCairoPhpDeclaresRoutesBesideTheKernel(): void
+    {
+        $this->start([]);
+        self::assertSame([200, "cairo\n"], array_slice($this->get('/from-cairo-file'), 0, 2));
+        $this->tearDown();
+
+        $binary = (string) getenv('CAIRO_BINARY');
+        if (!str_contains((new Process([$binary, 'funcs']))->mustRun()->getOutput(), 'geo.near')) {
+            self::markTestSkipped('the binary has no Go route geo.near (a build with the tag examplefuncs has it)');
+        }
+        $this->start([], ['TEST_GO_ROUTE' => 'geo.near']);
+        // geo.near has no stores in this server: its own answer, not the kernel's.
+        self::assertSame([503, "{\"error\":\"not_ready\"}\n"], array_slice($this->get('/visit/30.0444,31.2357'), 0, 2));
+        self::assertSame([200, "Hello cairo from Symfony\n"], array_slice($this->get('/hello/cairo'), 0, 2));
+        self::assertStringContainsString(
+            'GET /visit/{point} is answered by config/cairo.php in Go (geo.near)',
+            $this->server?->getOutput() . $this->server?->getErrorOutput(),
+        );
+    }
+
+    /**
      * In fiber mode each request in flight on a thread has a kernel of its
      * own: the request state in a kernel's services is not another request's.
      */
