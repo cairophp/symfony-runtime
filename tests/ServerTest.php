@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cairo\Symfony\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -356,19 +357,46 @@ final class ServerTest extends TestCase
         self::assertStringContainsString('cannot serve this app: it has sessions', $server->getErrorOutput());
     }
 
+    /**
+     * The app's cairo.yml (Cairo 0.18 and newer): the kernel is served on
+     * the file's HTTP server, and what the file sets wins over the
+     * runtime's options, which the App would otherwise refuse as set twice.
+     */
+    #[Group('cairo-yml')]
+    public function testTheServerOfTheAppsCairoYmlServesTheKernel(): void
+    {
+        $port = self::freePort();
+        file_put_contents(self::FIXTURE . '/cairo.yml', <<<YAML
+            threads: 1
+            app:
+              mode: isolated
+            limits:
+              max_requests: 50
+            http:
+              - listen: "127.0.0.1:{$port}"
+                public_dir: public
+            YAML);
+        $this->start(['threads' => 2, 'max_requests' => 10, 'concurrency' => 'fibers'], base: "http://127.0.0.1:{$port}");
+        self::assertSame([200, "Hello cairo from Symfony\n"], array_slice($this->get('/hello/cairo'), 0, 2));
+        self::assertSame(200, $this->get('/robots.txt')[0]);
+    }
+
     protected function tearDown(): void
     {
         $this->server?->stop(10, \SIGINT);
         $this->server = null;
+        @unlink(self::FIXTURE . '/cairo.yml');
     }
 
     /**
      * @param array<string, mixed> $options the runtime's, without listen
      * @param array<string, string> $env
+     * @param ?string $base where the server answers, when it is not where the options say
      */
-    private function start(array $options, array $env = []): void
+    private function start(array $options, array $env = [], ?string $base = null): void
     {
         $this->server = $this->process($options, $env);
+        $this->base = $base ?? $this->base;
         $this->server->start();
         $deadline = microtime(true) + 30;
         while (@file_get_contents($this->base . '/hello/up') !== "Hello up from Symfony\n") {

@@ -43,33 +43,52 @@ final class Runner implements RunnerInterface
         if (!method_exists(Context::class, 'withoutCancel')) {
             throw new \LogicException('Cairo\\Symfony\\Runtime needs Cairo 0.12 or later');
         }
-        $fibers = $this->fibers();
-        $app = (new App())->concurrency($fibers ? 'fibers' : (string) ($this->options['concurrency'] ?? 'isolated'));
-        if (isset($this->options['threads'])) {
+        // The App starts from the app's cairo.yml, when Cairo reads one (0.18): what the file
+        // sets is the file's, and the runtime's options set the rest.
+        $app = new App();
+        if (self::inFile($app, 'concurrency')) {
+            $fibers = !$app->isolated() && !$app->classic();
+            if ($fibers && ($why = $this->phpSessions()) !== null) {
+                throw new \LogicException("Cairo\\Symfony\\Runtime: cairo.yml asks for fiber mode (app.mode), which cannot serve this app: {$why}");
+            }
+        } else {
+            $fibers = $this->fibers();
+            $app->concurrency($fibers ? 'fibers' : (string) ($this->options['concurrency'] ?? 'isolated'));
+        }
+        if (isset($this->options['threads']) && !self::inFile($app, 'threads')) {
             $app->threads($this->options['threads']);
         }
-        if (isset($this->options['max_requests'])) {
+        if (isset($this->options['max_requests']) && !self::inFile($app, 'maxRequests')) {
             $app->maxRequests((int) $this->options['max_requests']);
         }
         if ($fibers) {
             // Each request in flight has a kernel of its own, which the thread keeps.
-            $app->maxInFlight(max(1, (int) ($this->options['in_flight'] ?? 8)));
+            if (!self::inFile($app, 'maxInFlight')) {
+                $app->maxInFlight(max(1, (int) ($this->options['in_flight'] ?? 8)));
+            }
             StorageFactory::sideBySide();
         }
         $timeout = (float) ($this->options['timeout'] ?? 30);
         if (!is_finite($timeout) || $timeout <= 0) {
             throw new \InvalidArgumentException("Cairo\\Symfony\\Runtime: timeout is {$timeout}: it takes the seconds a request may take, more than 0");
         }
-        $http = $app->http((string) ($this->options['listen'] ?? ':8080'));
+        // The HTTP server of cairo.yml says where it listens; the listen option is for an app without one.
+        $http = self::inFile($app, 'http') ? $app->http() : $app->http((string) ($this->options['listen'] ?? ':8080'));
         $http->use(Middleware::timeout($timeout));
         $project = (string) ($this->options['project_dir'] ?? dirname((string) $_SERVER['SCRIPT_FILENAME'], 2));
-        if (is_dir($project . '/public')) {
+        if (is_dir($project . '/public') && !self::inFile($http, 'publicDir')) {
             $http->publicDir($project . '/public');
         }
         CairoRoutes::load($http, $project, $this->kernel);
         $http->fallback($this->kernels($timeout));
         $app->serve();
         return 0;
+    }
+
+    /** Whether the app's cairo.yml sets what $setter sets on $what (a Cairo before 0.18 reads no such file). */
+    private static function inFile(object $what, string $setter): bool
+    {
+        return method_exists($what, 'configured') && $what->configured($setter);
     }
 
     /**
