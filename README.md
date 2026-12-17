@@ -56,6 +56,19 @@ to Symfony's own options:
 APP_RUNTIME_OPTIONS='{"listen":":8000","in_flight":16}' cairo serve public/index.php
 ```
 
+### With a cairo.yml
+
+From Cairo 0.18 an app can keep its server settings in `cairo.yml` in its
+root (the [cairo CLI](https://github.com/cairophp/cli) writes one with
+`cairo init --symfony`, next to a production `php.ini`), and `cairo serve`
+in that directory reads it. The kernel is then served on the HTTP server
+the file declares, so its `listen` is where the server is and the `listen`
+option is not used, and what the file sets wins over the options:
+`threads`, `app.mode` (over `concurrency`), `limits.max_in_flight` (over
+`in_flight`), `limits.max_requests` and the server's `public_dir`. With
+`app.mode: fibers` the app's sessions must be its requests' own, as for
+`concurrency: fibers`.
+
 ## Routes beside the kernel's: config/cairo.php
 
 `config/cairo.php`, when the app has one, declares routes on Cairo's own HTTP
