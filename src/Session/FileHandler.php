@@ -12,6 +12,15 @@ use Symfony\Component\HttpFoundation\Session\Storage\Handler\AbstractSessionHand
  * for a session that PHP's session module did not start: PHP's handler only
  * works inside one that it did.
  *
+ * As PHP's handler does, it takes only a file that it could have made: a
+ * regular file (no link) of the server's user. A file is made 0600 from its
+ * first moment (tempnam(), then link() to its name, which fails where the
+ * name is taken and follows no link), and opened without being created, so
+ * nothing at a session's name in a directory others may write can point it
+ * at another file or hand it another user's data. With no save path set,
+ * the files are in a directory of its own in the temporary directory,
+ * 0700 and the server user's.
+ *
  * A session's file is locked from read() to close(), so the requests of one
  * visitor take turns with their session, as they do under PHP. The lock is
  * flock()'s: on Cairo a fiber that waits for it lets its thread go on. A
@@ -36,7 +45,29 @@ final class FileHandler extends AbstractSessionHandler
         if (str_contains($dir, ';')) {
             throw new \InvalidArgumentException(sprintf('session.save_path "%s" spreads the files over subdirectories, which this handler does not: give framework.session a save_path', $dir));
         }
-        $this->dir = rtrim($dir === '' ? sys_get_temp_dir() : $dir, '/');
+        $this->own = $dir === '';
+        $this->dir = $this->own ? rtrim(sys_get_temp_dir(), '/') . '/cairo-sessions-' . self::uid() : rtrim($dir, '/');
+    }
+
+    /** The files are in a directory that this handler made for itself (no save path was set). */
+    private readonly bool $own;
+
+    /** The user the server runs as: the owner of a file it makes. */
+    private static function uid(): int
+    {
+        static $uid = null;
+        if ($uid === null) {
+            $probe = tmpfile();
+            $uid = $probe === false ? -1 : (int) fstat($probe)['uid'];
+            $probe === false || fclose($probe);
+        }
+        return $uid;
+    }
+
+    /** Whether lstat() $st is of a regular file (not a link) of the server's user. */
+    private static function mine(array|false $st): bool
+    {
+        return $st !== false && ($st['mode'] & 0170000) === 0100000 && $st['uid'] === self::uid();
     }
 
     public function __destruct()
@@ -49,6 +80,11 @@ final class FileHandler extends AbstractSessionHandler
         $this->close();
         if (!is_dir($this->dir) && !@mkdir($this->dir, 0700, true) && !is_dir($this->dir)) {
             throw new \RuntimeException(sprintf('Session save path "%s" cannot be created', $this->dir));
+        }
+        // The directory of its own may have been made first by another user.
+        $st = $this->own ? @lstat($this->dir) : null;
+        if ($st !== null && ($st === false || ($st['mode'] & 0170000) !== 0040000 || $st['uid'] !== self::uid() || ($st['mode'] & 0077) !== 0)) {
+            throw new \RuntimeException(sprintf('Session save path "%s" is not a directory of the server\'s user alone (0700): set framework.session.save_path', $this->dir));
         }
         return parent::open($savePath, $sessionName);
     }
@@ -67,7 +103,7 @@ final class FileHandler extends AbstractSessionHandler
     /** Whether the session exists. Not by reading it, as the parent does: that is what makes its file. */
     public function validateId(#[\SensitiveParameter] string $sessionId): bool
     {
-        return preg_match(self::ID, $sessionId) === 1 && is_file($this->path($sessionId));
+        return preg_match(self::ID, $sessionId) === 1 && self::mine(@lstat($this->path($sessionId)));
     }
 
     public function updateTimestamp(#[\SensitiveParameter] string $sessionId, string $data): bool
@@ -80,7 +116,8 @@ final class FileHandler extends AbstractSessionHandler
         $removed = 0;
         $before = time() - $maxlifetime;
         foreach (new \FilesystemIterator($this->dir, \FilesystemIterator::SKIP_DOTS) as $file) {
-            if (str_starts_with($file->getFilename(), 'sess_') && $file->isFile() && $file->getMTime() < $before && @unlink($file->getPathname())) {
+            $path = $file->getPathname();
+            if (str_starts_with($file->getFilename(), 'sess_') && self::mine(@lstat($path)) && $file->getMTime() < $before && @unlink($path)) {
                 $removed++;
             }
         }
@@ -89,7 +126,7 @@ final class FileHandler extends AbstractSessionHandler
 
     protected function doRead(#[\SensitiveParameter] string $sessionId): string
     {
-        if (!is_file($this->path($sessionId))) {
+        if (!self::mine(@lstat($this->path($sessionId)))) {
             return '';
         }
         $this->hold($sessionId);
@@ -106,7 +143,7 @@ final class FileHandler extends AbstractSessionHandler
     {
         $path = $this->path($sessionId);
         // Removed while it is still locked: a request that waits for it finds the file gone and makes its own.
-        if (is_file($path) && !unlink($path)) {
+        if (self::mine(@lstat($path)) && !unlink($path)) {
             return false;
         }
         if ($this->held === $sessionId) {
@@ -138,21 +175,26 @@ final class FileHandler extends AbstractSessionHandler
         $this->close();
         $path = $this->path($id);
         for ($try = 0; $try < 8; $try++) {
-            $new = !is_file($path);
-            $file = fopen($path, 'c+b');
-            if ($file === false) {
-                throw new \RuntimeException(sprintf('Session file in "%s" cannot be opened', $this->dir));
+            $named = @lstat($path);
+            if ($named === false) {
+                $this->make($path);
+                continue;
             }
-            if ($new) {
-                chmod($path, 0600);
+            if (!self::mine($named)) {
+                throw new \RuntimeException(sprintf('A session file in "%s" is a link or another user\'s: not used', $this->dir));
+            }
+            $file = @fopen($path, 'r+b');   // r+: nothing is made where the name points
+            if ($file === false) {
+                continue;   // removed meanwhile
             }
             if (!flock($file, LOCK_EX)) {
                 fclose($file);
                 throw new \RuntimeException('Session file cannot be locked');
             }
             clearstatcache(true, $path);
-            $named = @stat($path);
-            if ($named !== false && $named['ino'] === fstat($file)['ino']) {
+            $now = @lstat($path);
+            $open = fstat($file);
+            if (self::mine($now) && $now['ino'] === $open['ino'] && $now['dev'] === $open['dev']) {
                 $this->file = $file;
                 $this->held = $id;
                 return;
@@ -161,5 +203,17 @@ final class FileHandler extends AbstractSessionHandler
             fclose($file);
         }
         throw new \RuntimeException('Session file kept being replaced while it was opened');
+    }
+
+    /** Makes the file at $path, 0600 from its first moment, unless its name is taken. */
+    private function make(string $path): void
+    {
+        $tmp = tempnam($this->dir, 'sess-new-');
+        if ($tmp === false || dirname($tmp) !== $this->dir) {
+            $tmp === false || @unlink($tmp);
+            throw new \RuntimeException(sprintf('Session file in "%s" cannot be made', $this->dir));
+        }
+        @link($tmp, $path);   // fails where the name is taken: the loop looks at what is there
+        @unlink($tmp);
     }
 }
