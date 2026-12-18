@@ -154,6 +154,14 @@ Cairo\Symfony\CairoSymfonyBundle::class => ['all' => true],
   requests of one visitor take turns as they do under PHP-FPM, and other
   visitors are served meanwhile. A request that is stopped at its timeout
   gives its session back.
+- A session's file is taken only as PHP's own files handler takes one: a
+  regular file of the server's user (never a link), made 0600 from its first
+  moment. With no save path (`framework.session.save_path` unset and PHP's
+  `session.save_path` empty), the files are in a directory of their own in
+  the system's temporary directory, `cairo-sessions-UID`, 0700, which is
+  refused when anyone else may use it. A server that shares its machine
+  with other users is best given a save path of its own anyway
+  (`%kernel.project_dir%/var/sessions`).
 - A session is stored with `serialize()`, not in PHP's own session format.
   A session that was written by PHP's own (the app under PHP-FPM, or in
   isolated mode) starts empty here, and the other way round, so switching
