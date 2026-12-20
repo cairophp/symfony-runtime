@@ -31,7 +31,8 @@ final class FileHandler extends AbstractSessionHandler
 {
     private const ID = '/^[a-zA-Z0-9,-]{22,250}$/';
 
-    private readonly string $dir;
+    /** As it was given until open(), and from then on with every link in it resolved. */
+    private string $dir;
     /** @var ?resource the locked file of the session that was read */
     private $file = null;
     private string $held = '';
@@ -82,10 +83,21 @@ final class FileHandler extends AbstractSessionHandler
             throw new \RuntimeException(sprintf('Session save path "%s" cannot be created', $this->dir));
         }
         // The directory of its own may have been made first by another user.
+        // What PHP remembers of it is forgotten first: older PHP releases
+        // keep the mode from before a chmod().
+        $this->own && clearstatcache();
         $st = $this->own ? @lstat($this->dir) : null;
         if ($st !== null && ($st === false || ($st['mode'] & 0170000) !== 0040000 || $st['uid'] !== self::uid() || ($st['mode'] & 0077) !== 0)) {
             throw new \RuntimeException(sprintf('Session save path "%s" is not a directory of the server\'s user alone (0700): set framework.session.save_path', $this->dir));
         }
+        // The one name of the directory from here on: tempnam() answers with
+        // it (make() compares), and a save path that is relative or goes
+        // through a link stays the same directory whatever changes later.
+        $real = realpath($this->dir);
+        if ($real === false) {
+            throw new \RuntimeException(sprintf('Session save path "%s" cannot be read', $this->dir));
+        }
+        $this->dir = $real;
         return parent::open($savePath, $sessionName);
     }
 

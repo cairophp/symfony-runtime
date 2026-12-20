@@ -64,6 +64,32 @@ final class SessionFileSafetyTest extends TestCase
         $handler->close();
     }
 
+    /** A save path that goes through a link, or is relative, is the directory it names: a new session's file is made there. */
+    public function testASavePathThroughALinkOrRelative(): void
+    {
+        $link = $this->dir . '-link';
+        symlink($this->dir, $link);
+        $was = getcwd();
+        chdir(dirname($this->dir));
+        try {
+            foreach (['C' => $link, 'D' => basename($this->dir), 'E' => './' . basename($this->dir) . '/'] as $letter => $path) {
+                $id = str_repeat($letter, 26);
+                $handler = new FileHandler($path);
+                $handler->open($path, 'SID');
+                self::assertTrue($handler->write($id, "data $letter"), $path);
+                $handler->close();
+                self::assertSame(0600, fileperms("{$this->dir}/sess_{$id}") & 0777, $path);
+                self::assertTrue($handler->validateId($id), $path);
+                self::assertSame("data $letter", $handler->read($id), $path);
+                $handler->close();
+            }
+            self::assertCount(3, glob($this->dir . '/*'));
+        } finally {
+            chdir($was);
+            unlink($link);
+        }
+    }
+
     /** With no save path, the files are in a directory of its own, which it refuses when anyone else may use it. */
     public function testWithoutASavePathItsOwnDirectory(): void
     {
