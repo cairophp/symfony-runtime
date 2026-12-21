@@ -156,7 +156,8 @@ Cairo\Symfony\CairoSymfonyBundle::class => ['all' => true],
   gives its session back.
 - A session's file is taken only as PHP's own files handler takes one: a
   regular file of the server's user (never a link), made 0600 from its first
-  moment. With no save path (`framework.session.save_path` unset and PHP's
+  moment. A request that changed nothing in its session keeps it alive by
+  writing it again through that file, so that too follows no link. With no save path (`framework.session.save_path` unset and PHP's
   `session.save_path` empty), the files are in a directory of their own in
   the system's temporary directory, `cairo-sessions-UID`, 0700, which is
   refused when anyone else may use it. A server that shares its machine
