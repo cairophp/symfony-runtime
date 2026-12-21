@@ -49,6 +49,36 @@ final class SessionFileSafetyTest extends TestCase
         self::assertSame('mine', file_get_contents($this->victim));
     }
 
+    /** Keeping a session alive goes through its own file: not through a link at its name, and no file for a session that has none. */
+    public function testUpdateTimestampFollowsNoLink(): void
+    {
+        $id = str_repeat('F', 26);
+        touch($this->victim, 1_000_000_000);
+        symlink($this->victim, "{$this->dir}/sess_{$id}");
+        $handler = new FileHandler($this->dir);
+        $handler->open($this->dir, 'SID');
+        self::assertFalse($handler->updateTimestamp($id, 'session data'));
+        $handler->close();
+        clearstatcache();
+        self::assertSame(1_000_000_000, filemtime($this->victim));
+        self::assertSame('mine', file_get_contents($this->victim));
+
+        $none = str_repeat('G', 26);
+        self::assertTrue($handler->updateTimestamp($none, ''));
+        self::assertFileDoesNotExist("{$this->dir}/sess_{$none}");
+
+        $own = str_repeat('H', 26);
+        self::assertTrue($handler->write($own, 'kept'));
+        $handler->close();
+        touch("{$this->dir}/sess_{$own}", 1_000_000_000);
+        self::assertTrue($handler->updateTimestamp($own, 'kept'));
+        $handler->close();
+        clearstatcache();
+        self::assertGreaterThan(1_000_000_000, filemtime("{$this->dir}/sess_{$own}"));
+        self::assertSame('kept', $handler->read($own));
+        $handler->close();
+    }
+
     /** A new session's file is the server user's alone, and no other file is left beside it. */
     public function testANewFileIsTheServersAlone(): void
     {

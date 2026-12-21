@@ -118,9 +118,17 @@ final class FileHandler extends AbstractSessionHandler
         return preg_match(self::ID, $sessionId) === 1 && self::mine(@lstat($this->path($sessionId)));
     }
 
+    /**
+     * Writes the data again through the session's own file, as hold() checks it: touch()
+     * would follow a link at its name, and make a file for a session that has none.
+     */
     public function updateTimestamp(#[\SensitiveParameter] string $sessionId, string $data): bool
     {
-        return touch($this->path($sessionId));
+        $st = @lstat($this->path($sessionId));
+        if ($st === false) {
+            return true;   // nothing stored: no file to keep
+        }
+        return self::mine($st) && $this->doWrite($sessionId, $data);
     }
 
     public function gc(int $maxlifetime): int|false
