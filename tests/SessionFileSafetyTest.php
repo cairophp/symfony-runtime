@@ -49,6 +49,37 @@ final class SessionFileSafetyTest extends TestCase
         self::assertSame('mine', file_get_contents($this->victim));
     }
 
+    /**
+     * A hard link at a session's name, another name of a file of the server's user, is no
+     * session either: not read, not written, kept alive, removed or collected through.
+     */
+    public function testAHardLinkAtASessionsNameIsNotUsed(): void
+    {
+        $id = str_repeat('K', 26);
+        touch($this->victim, 1_000_000_000);
+        if (!@link($this->victim, "{$this->dir}/sess_{$id}")) {
+            self::markTestSkipped('link() is not available here');
+        }
+        $handler = new FileHandler($this->dir);
+        $handler->open($this->dir, 'SID');
+        self::assertFalse($handler->validateId($id));
+        self::assertSame('', $handler->read($id));
+        try {
+            $handler->write($id, 'session data');
+        } catch (\RuntimeException) {
+            // refused: what matters is the file it names
+        }
+        $handler->close();
+        self::assertFalse($handler->updateTimestamp($id, 'session data'));
+        $handler->destroy($id);
+        $handler->gc(0);
+        $handler->close();
+        clearstatcache();
+        self::assertFileExists("{$this->dir}/sess_{$id}");
+        self::assertSame('mine', file_get_contents($this->victim));
+        self::assertSame(1_000_000_000, filemtime($this->victim));
+    }
+
     /** Keeping a session alive goes through its own file: not through a link at its name, and no file for a session that has none. */
     public function testUpdateTimestampFollowsNoLink(): void
     {

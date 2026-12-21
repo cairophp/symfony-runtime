@@ -13,11 +13,12 @@ use Symfony\Component\HttpFoundation\Session\Storage\Handler\AbstractSessionHand
  * works inside one that it did.
  *
  * As PHP's handler does, it takes only a file that it could have made: a
- * regular file (no link) of the server's user. A file is made 0600 from its
- * first moment (tempnam(), then link() to its name, which fails where the
- * name is taken and follows no link), and opened without being created, so
- * nothing at a session's name in a directory others may write can point it
- * at another file or hand it another user's data. With no save path set,
+ * regular file (no link) of the server's user, with no other name (a hard
+ * link). A file is made 0600 from its first moment (tempnam(), then link()
+ * to its name, which fails where the name is taken and follows no link),
+ * and opened without being created, so nothing at a session's name in a
+ * directory others may write can point it at another file or hand it
+ * another user's data. With no save path set,
  * the files are in a directory of its own in the temporary directory,
  * 0700 and the server user's.
  *
@@ -65,8 +66,17 @@ final class FileHandler extends AbstractSessionHandler
         return $uid;
     }
 
-    /** Whether lstat() $st is of a regular file (not a link) of the server's user. */
+    /**
+     * Whether lstat() $st is of a regular file (not a link) of the server's user, with
+     * one name: another name of the same file (a hard link) is another file's to write.
+     */
     private static function mine(array|false $st): bool
+    {
+        return self::ours($st) && $st['nlink'] === 1;
+    }
+
+    /** Whether lstat() $st is of a regular file of the server's user, whatever its names. */
+    private static function ours(array|false $st): bool
     {
         return $st !== false && ($st['mode'] & 0170000) === 0100000 && $st['uid'] === self::uid();
     }
@@ -198,6 +208,11 @@ final class FileHandler extends AbstractSessionHandler
             $named = @lstat($path);
             if ($named === false) {
                 $this->make($path);
+                continue;
+            }
+            if (self::ours($named) && $named['nlink'] === 2 && $try < 7) {
+                usleep(1000);   // another request's make(), between its link() and its unlink()
+                clearstatcache(true, $path);
                 continue;
             }
             if (!self::mine($named)) {
