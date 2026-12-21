@@ -13,13 +13,17 @@ use Symfony\Component\HttpFoundation\Session\Storage\Handler\AbstractSessionHand
  * works inside one that it did.
  *
  * As PHP's handler does, it takes only a file that it could have made: a
- * regular file (no link) of the server's user. A file is made 0600 from its
- * first moment (tempnam(), then link() to its name, which fails where the
- * name is taken and follows no link), and opened without being created, so
- * nothing at a session's name in a directory others may write can point it
- * at another file or hand it another user's data. With no save path set,
- * the files are in a directory of its own in the temporary directory,
- * 0700 and the server user's.
+ * regular file (no link) of the server's user, with no other name (a hard
+ * link). A file is made 0600 from its first moment (tempnam(), renamed to
+ * the new name of its session, sess-new_<id>, then link() to the session's
+ * name, which fails where the name is taken and follows no link, and the
+ * new name removed), and opened without being created, so nothing at a
+ * session's name in a directory others may write can point it at another
+ * file or hand it another user's data. A file whose other name is the new
+ * name of its own session is one that make() has not finished (it is in
+ * the middle, or its process stopped there): look() finishes it. With no
+ * save path set, the files are in a directory of its own in the temporary
+ * directory, 0700 and the server user's.
  *
  * A session's file is locked from read() to close(), so the requests of one
  * visitor take turns with their session, as they do under PHP. The lock is
@@ -65,10 +69,25 @@ final class FileHandler extends AbstractSessionHandler
         return $uid;
     }
 
-    /** Whether lstat() $st is of a regular file (not a link) of the server's user. */
+    /**
+     * Whether lstat() $st is of a regular file (not a link) of the server's user, with
+     * one name: another name of the same file (a hard link) is another file's to write.
+     */
     private static function mine(array|false $st): bool
     {
+        return self::ours($st) && $st['nlink'] === 1;
+    }
+
+    /** Whether lstat() $st is of a regular file of the server's user, whatever its names. */
+    private static function ours(array|false $st): bool
+    {
         return $st !== false && ($st['mode'] & 0170000) === 0100000 && $st['uid'] === self::uid();
+    }
+
+    /** Whether lstat()s $a and $b are of the same file. */
+    private static function same(array|false $a, array|false $b): bool
+    {
+        return $a !== false && $b !== false && $a['dev'] === $b['dev'] && $a['ino'] === $b['ino'];
     }
 
     public function __destruct()
@@ -115,7 +134,7 @@ final class FileHandler extends AbstractSessionHandler
     /** Whether the session exists. Not by reading it, as the parent does: that is what makes its file. */
     public function validateId(#[\SensitiveParameter] string $sessionId): bool
     {
-        return preg_match(self::ID, $sessionId) === 1 && self::mine(@lstat($this->path($sessionId)));
+        return preg_match(self::ID, $sessionId) === 1 && self::mine($this->look($this->path($sessionId)));
     }
 
     /**
@@ -124,21 +143,33 @@ final class FileHandler extends AbstractSessionHandler
      */
     public function updateTimestamp(#[\SensitiveParameter] string $sessionId, string $data): bool
     {
-        $st = @lstat($this->path($sessionId));
+        $st = $this->look($this->path($sessionId));
         if ($st === false) {
             return true;   // nothing stored: no file to keep
         }
         return self::mine($st) && $this->doWrite($sessionId, $data);
     }
 
+    /**
+     * Removes the sessions older than $maxlifetime, and the names that a make() which
+     * stopped left behind (sess-new-...: tempnam()'s, sess-new_<id>: the new name).
+     */
     public function gc(int $maxlifetime): int|false
     {
         $removed = 0;
         $before = time() - $maxlifetime;
         foreach (new \FilesystemIterator($this->dir, \FilesystemIterator::SKIP_DOTS) as $file) {
             $path = $file->getPathname();
-            if (str_starts_with($file->getFilename(), 'sess_') && self::mine(@lstat($path)) && $file->getMTime() < $before && @unlink($path)) {
-                $removed++;
+            $name = $file->getFilename();
+            if (str_starts_with($name, 'sess_')) {
+                $st = $this->look($path);
+                if (self::mine($st) && $st['mtime'] < $before && @unlink($path)) {
+                    $removed++;
+                }
+            } elseif (str_starts_with($name, 'sess-new')) {
+                clearstatcache();
+                $st = @lstat($path);
+                self::ours($st) && $st['mtime'] < $before && @unlink($path);
             }
         }
         return $removed;
@@ -146,7 +177,7 @@ final class FileHandler extends AbstractSessionHandler
 
     protected function doRead(#[\SensitiveParameter] string $sessionId): string
     {
-        if (!self::mine(@lstat($this->path($sessionId)))) {
+        if (!self::mine($this->look($this->path($sessionId)))) {
             return '';
         }
         $this->hold($sessionId);
@@ -163,7 +194,7 @@ final class FileHandler extends AbstractSessionHandler
     {
         $path = $this->path($sessionId);
         // Removed while it is still locked: a request that waits for it finds the file gone and makes its own.
-        if (self::mine(@lstat($path)) && !unlink($path)) {
+        if (self::mine($this->look($path)) && !unlink($path)) {
             return false;
         }
         if ($this->held === $sessionId) {
@@ -181,6 +212,46 @@ final class FileHandler extends AbstractSessionHandler
         return $this->dir . '/sess_' . $id;
     }
 
+    /** The name that make() gives the file of the session at $path before the session's own. */
+    private static function pending(string $path): string
+    {
+        return dirname($path) . '/sess-new_' . substr(basename($path), 5);
+    }
+
+    /**
+     * lstat() of the session's file at $path, once a make() that has not finished with it
+     * is: the file then has two names, the session's and its new name (pending()), and
+     * the new name is removed, as make() does next (make()'s own unlink() then finds
+     * nothing). A file with any other second name is a hard link, which mine() refuses.
+     */
+    private function look(string $path): array|false
+    {
+        $pending = self::pending($path);
+        while (true) {
+            clearstatcache();
+            $st = @lstat($path);
+            if (!self::ours($st) || $st['nlink'] !== 2) {
+                return $st;
+            }
+            $other = @lstat($pending);
+            if (self::same($st, $other)) {
+                @unlink($pending);
+                clearstatcache();
+                if (self::same($st, @lstat($pending))) {
+                    return $st;   // cannot be removed: refused as it is
+                }
+                continue;
+            }
+            // Its new name may have been taken by another make() meanwhile: the file has
+            // one name then. With the same two names as before, the other is not make()'s.
+            clearstatcache();
+            $again = @lstat($path);
+            if (self::same($again, $st) && $again['nlink'] === 2) {
+                return $again;
+            }
+        }
+    }
+
     /**
      * Opens and locks the session's file, unless it is the one held. A file
      * that was removed while this request waited for its lock (the session
@@ -195,7 +266,7 @@ final class FileHandler extends AbstractSessionHandler
         $this->close();
         $path = $this->path($id);
         for ($try = 0; $try < 8; $try++) {
-            $named = @lstat($path);
+            $named = $this->look($path);
             if ($named === false) {
                 $this->make($path);
                 continue;
@@ -211,10 +282,8 @@ final class FileHandler extends AbstractSessionHandler
                 fclose($file);
                 throw new \RuntimeException('Session file cannot be locked');
             }
-            clearstatcache(true, $path);
-            $now = @lstat($path);
-            $open = fstat($file);
-            if (self::mine($now) && $now['ino'] === $open['ino'] && $now['dev'] === $open['dev']) {
+            $now = $this->look($path);
+            if (self::mine($now) && self::same($now, fstat($file))) {
                 $this->file = $file;
                 $this->held = $id;
                 return;
@@ -225,15 +294,19 @@ final class FileHandler extends AbstractSessionHandler
         throw new \RuntimeException('Session file kept being replaced while it was opened');
     }
 
-    /** Makes the file at $path, 0600 from its first moment, unless its name is taken. */
+    /**
+     * Makes the file at $path, 0600 from its first moment, unless its name is taken. Its
+     * second name, while it has one, is its session's new name, so look() knows it.
+     */
     private function make(string $path): void
     {
         $tmp = tempnam($this->dir, 'sess-new-');
-        if ($tmp === false || dirname($tmp) !== $this->dir) {
+        $pending = self::pending($path);
+        if ($tmp === false || dirname($tmp) !== $this->dir || !@rename($tmp, $pending)) {
             $tmp === false || @unlink($tmp);
             throw new \RuntimeException(sprintf('Session file in "%s" cannot be made', $this->dir));
         }
-        @link($tmp, $path);   // fails where the name is taken: the loop looks at what is there
-        @unlink($tmp);
+        @link($pending, $path);   // fails where the name is taken: the loop looks at what is there
+        @unlink($pending);
     }
 }
