@@ -36,7 +36,7 @@ working everywhere. It needs Cairo 0.12 or later.
 is a guide that builds one step by step, and
 [Frameworks](https://cairophp.github.io/docs/docs.html#frameworks) in
 Cairo's documentation has the details. The package's tests run on Cairo
-0.18.0.
+0.19.0.
 
 ## Options
 

@@ -32,7 +32,7 @@ jobs:
       matrix:
         php: ["8.3", "8.4", "8.5", "8.6"]
     env:
-      CAIRO_VERSION: v0.18.0
+      CAIRO_VERSION: v0.19.0
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
