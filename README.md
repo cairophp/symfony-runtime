@@ -2,9 +2,8 @@
 
 Serve a Symfony app on the [Cairo](https://github.com/cairophp/cairo)
 application server through its own front controller, with Symfony's
-[Runtime component](https://symfony.com/doc/current/components/runtime.html),
-the way `runtime/frankenphp-symfony` does for FrankenPHP. No `server.php`,
-no change to `public/index.php`:
+[Runtime component](https://symfony.com/doc/current/components/runtime.html).
+No `server.php`, no change to `public/index.php`:
 
 ```sh
 composer require cairophp/symfony-runtime
@@ -127,8 +126,7 @@ keep that under what the database allows.
 ## Isolated mode
 
 `"concurrency": "isolated"`: each PHP thread boots the kernel once and
-handles one request at a time, as under FrankenPHP's worker mode or
-RoadRunner. For an app whose code is not safe side by side.
+handles one request at a time, as under RoadRunner. For an app whose code is not safe side by side.
 
 ## Sessions
 
