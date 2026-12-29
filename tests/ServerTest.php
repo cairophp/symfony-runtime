@@ -12,7 +12,8 @@ use Symfony\Component\Process\Process;
 /**
  * Serves the fixture app (tests/fixture, set up by tests/fixture/setup.sh)
  * with `cairo serve public/index.php` (CAIRO_BINARY), through its own front
- * controller, and talks to it over HTTP.
+ * controller, and talks to it over HTTP. With CAIRO_COMMAND=run every test
+ * serves it with `cairo run`, which a binary has from Cairo 0.21 on.
  */
 final class ServerTest extends TestCase
 {
@@ -113,7 +114,8 @@ final class ServerTest extends TestCase
      */
     public function testThreadsAreRecycled(): void
     {
-        $this->start(['threads' => 1, 'max_requests' => 3]);
+        // Two threads: with one, a program of `cairo run` answers on its own thread, which nothing replaces.
+        $this->start(['threads' => 2, 'max_requests' => 3]);
         for ($i = 0; $i < 12; $i++) {
             self::assertSame([200, "Hello r{$i} from Symfony\n"], array_slice($this->get("/hello/r{$i}"), 0, 2));
         }
@@ -381,6 +383,19 @@ final class ServerTest extends TestCase
         self::assertSame(200, $this->get('/robots.txt')[0]);
     }
 
+    /** A folder is served as under PHP-FPM: its front controller answers one request, with Symfony's own runner. */
+    public function testAServedFolderRunsTheFrontControllerForEachRequest(): void
+    {
+        $cairo = $this->process([]);
+        $this->server = new Process([(string) getenv('CAIRO_BINARY'), 'serve', '--listen', substr($this->base, 7), 'public'], self::FIXTURE, $cairo->getEnv(), null, 60);
+        $this->awaitServer();
+
+        [$status, $body] = $this->get('/hello/folder?x=1');
+
+        self::assertSame([200, "Hello folder from Symfony\n"], [$status, $body]);
+        self::assertSame(404, $this->get('/nothing-here')[0]);
+    }
+
     protected function tearDown(): void
     {
         $this->server?->stop(10, \SIGINT);
@@ -397,6 +412,11 @@ final class ServerTest extends TestCase
     {
         $this->server = $this->process($options, $env);
         $this->base = $base ?? $this->base;
+        $this->awaitServer();
+    }
+
+    private function awaitServer(): void
+    {
         $this->server->start();
         $deadline = microtime(true) + 30;
         while (@file_get_contents($this->base . '/hello/up') !== "Hello up from Symfony\n") {
@@ -425,7 +445,7 @@ final class ServerTest extends TestCase
         $options = ['listen' => "127.0.0.1:{$port}"] + $options;
         $env['APP_RUNTIME_OPTIONS'] = json_encode($options, JSON_THROW_ON_ERROR);
         $env += ['APP_ENV' => 'prod', 'APP_DEBUG' => '0'];
-        return new Process([$binary, 'serve', 'public/index.php', '--offload-threads', '1'], self::FIXTURE, $env, null, 60);
+        return new Process([$binary, getenv('CAIRO_COMMAND') ?: 'serve', '--offload-threads', '1', 'public/index.php'], self::FIXTURE, $env, null, 60);
     }
 
     /**

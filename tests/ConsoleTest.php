@@ -23,6 +23,30 @@ final class ConsoleTest extends TestCase
      */
     public function testTheContainerIsBuiltWithTheBundleUnderCairoPhp(): void
     {
+        // A kernel environment of its own, so that the container is built here.
+        $env = ['TEST_SESSIONS' => 'bundle', 'TEST_KERNEL' => 'console' . bin2hex(random_bytes(4))];
+        $code = 'require "vendor/autoload.php"; $kernel = new App\Kernel(getenv("TEST_KERNEL"), false); $kernel->boot();'
+            . ' echo $kernel->getContainer()->has("kernel") ? "booted" : "no container";';
+        $php = new Process([self::binary(), 'php', '-r', $code], self::FIXTURE, $env, null, 60);
+        $php->run();
+
+        self::assertSame('booted', $php->getOutput(), $php->getErrorOutput());
+        self::assertSame(0, $php->getExitCode());
+    }
+
+    /** Only a kernel is served: a script that returns something else has Symfony's own runner, also under `cairo run`. */
+    public function testAScriptThatReturnsNoKernelHasSymfonysRunner(): void
+    {
+        $command = getenv('CAIRO_COMMAND') === 'run' ? 'run' : 'php';
+        $script = new Process([self::binary(), $command, 'bin/greet.php'], self::FIXTURE, ['APP_ENV' => 'prod', 'APP_DEBUG' => '0'], null, 60);
+        $script->run();
+
+        self::assertSame("Hello from prod\n", $script->getOutput(), $script->getErrorOutput());
+        self::assertSame(0, $script->getExitCode());
+    }
+
+    private static function binary(): string
+    {
         $binary = getenv('CAIRO_BINARY');
         if (!$binary) {
             self::markTestSkipped('set CAIRO_BINARY to a cairo binary');
@@ -30,14 +54,6 @@ final class ConsoleTest extends TestCase
         if (!is_file(self::FIXTURE . '/vendor/autoload_runtime.php')) {
             self::markTestSkipped('run tests/fixture/setup.sh first');
         }
-        // A kernel environment of its own, so that the container is built here.
-        $env = ['TEST_SESSIONS' => 'bundle', 'TEST_KERNEL' => 'console' . bin2hex(random_bytes(4))];
-        $code = 'require "vendor/autoload.php"; $kernel = new App\Kernel(getenv("TEST_KERNEL"), false); $kernel->boot();'
-            . ' echo $kernel->getContainer()->has("kernel") ? "booted" : "no container";';
-        $php = new Process([$binary, 'php', '-r', $code], self::FIXTURE, $env, null, 60);
-        $php->run();
-
-        self::assertSame('booted', $php->getOutput(), $php->getErrorOutput());
-        self::assertSame(0, $php->getExitCode());
+        return $binary;
     }
 }

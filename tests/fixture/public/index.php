@@ -1,7 +1,7 @@
 <?php
 
 // Symfony's own front controller, unchanged. composer.json names the runtime
-// (extra.runtime.class), so `cairo serve public/index.php` serves the kernel.
+// (extra.runtime.class), so Cairo serves the kernel (`cairo serve public/index.php`).
 
 use App\Kernel;
 

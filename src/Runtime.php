@@ -11,8 +11,8 @@ use Symfony\Component\Runtime\SymfonyRuntime;
 
 /**
  * Symfony's runtime, with a runner that serves the kernel on Cairo when the
- * front controller runs under `cairo serve`, and Symfony's own runner
- * anywhere else (the console, PHP-FPM, tests).
+ * front controller runs under `cairo serve` or, from Cairo 0.21, `cairo run`,
+ * and Symfony's own runner anywhere else (the console, PHP-FPM, tests).
  *
  * Its options (APP_RUNTIME_OPTIONS, or extra.runtime in composer.json):
  * listen (':8080'), concurrency ('fibers', the default, or 'isolated'),
@@ -22,27 +22,39 @@ use Symfony\Component\Runtime\SymfonyRuntime;
  */
 final class Runtime extends SymfonyRuntime
 {
-    /** @var ?\Closure(): mixed makes the app anew, for one kernel per request in flight */
-    private ?\Closure $factory = null;
+    private ?ResolverInterface $resolver = null;
 
     public function getResolver(callable $callable, ?\ReflectionFunction $reflector = null): ResolverInterface
     {
-        $resolver = parent::getResolver($callable, $reflector);
-        $this->factory = static function () use ($resolver): mixed {
-            [$app, $args] = $resolver->resolve();
-            return $app(...$args);
-        };
-        return $resolver;
+        return $this->resolver = parent::getResolver($callable, $reflector);
     }
 
     public function getRunner(?object $application): RunnerInterface
     {
-        if (PHP_SAPI !== 'cairo') {
+        // A script of a folder (`cairo serve public/`) answers one request, as under PHP-FPM.
+        $served = PHP_SAPI === 'cairo' && !isset($_SERVER['REQUEST_METHOD']);
+        if (!$served && !($application instanceof HttpKernelInterface && Host::isProgram())) {
             return parent::getRunner($application);
         }
         if (!$application instanceof HttpKernelInterface) {
             throw new \LogicException(sprintf('cairo serve runs a Symfony app whose front controller returns a kernel (HttpKernelInterface), not %s', get_debug_type($application)));
         }
-        return new Runner($application, $this->factory ?? static fn (): HttpKernelInterface => $application, $this->options);
+        return new Runner($application, $this->factory($application), $this->options);
+    }
+
+    /**
+     * Makes the app anew, for one kernel per request in flight. It has the
+     * front controller's function and its arguments and not the resolver,
+     * whose reflection objects Cairo cannot copy to another thread.
+     *
+     * @return \Closure(): mixed
+     */
+    private function factory(HttpKernelInterface $application): \Closure
+    {
+        if ($this->resolver === null) {
+            return static fn (): HttpKernelInterface => $application;
+        }
+        [$app, $args] = $this->resolver->resolve();
+        return static fn (): mixed => $app(...$args);
     }
 }
