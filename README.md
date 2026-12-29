@@ -27,9 +27,16 @@ cairo serve public/index.php
 ```
 
 Files under `public/` are served by Cairo (Go) and every other path goes to
-the kernel. Outside `cairo serve` (the console, PHP-FPM, your tests) the
+the kernel. Anywhere else (the console, PHP-FPM, your tests) the
 runtime is Symfony's own, so the same front controller and `bin/console` keep
 working everywhere. It needs Cairo 0.12 or later.
+
+From Cairo 0.21, `cairo run public/index.php` serves it as well, and
+`cairo run bin/console` runs the console. The front controller then runs once
+for the whole server, and each PHP thread makes its kernels when the first
+requests need them. `cairo serve public/`, with the folder in place of the
+file, answers each request with a fresh run of the front controller, as
+PHP-FPM does.
 
 [A Symfony app on Cairo](https://cairophp.github.io/docs/docs.html#symfony)
 is a guide that builds one step by step, and
@@ -168,8 +175,8 @@ Cairo\Symfony\CairoSymfonyBundle::class => ['all' => true],
   A session that was written by PHP's own (the app under PHP-FPM, or in
   isolated mode) starts empty here, and the other way round, so switching
   signs visitors out once.
-- Outside `cairo serve` and in isolated mode the bundle changes nothing:
-  the sessions are PHP's own.
+- In isolated mode, and where Cairo does not serve the kernel, the bundle
+  changes nothing: the sessions are PHP's own.
 
 An app with sessions and without the bundle, or with
 `storage_factory_id: session.storage.factory.php_bridge`, is served in
@@ -203,6 +210,9 @@ composer install
 tests/fixture/setup.sh
 CAIRO_BINARY=/path/to/cairo vendor/bin/phpunit
 ```
+
+`CAIRO_COMMAND=run` has them serve it with `cairo run` (Cairo 0.21) and not
+with `cairo serve`.
 
 ## License
 
