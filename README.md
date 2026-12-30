@@ -23,18 +23,21 @@ set `APP_RUNTIME=Cairo\\Symfony\\Runtime` in the environment:
 and serve the front controller:
 
 ```sh
-cairo serve public/index.php
+cairo run public/index.php
 ```
 
 Files under `public/` are served by Cairo (Go) and every other path goes to
 the kernel. Anywhere else (the console, PHP-FPM, your tests) the
 runtime is Symfony's own, so the same front controller and `bin/console` keep
-working everywhere. It needs Cairo 0.12 or later.
+working everywhere. The front controller runs once for the whole server, and
+each PHP thread makes its kernels when the first requests need them.
+`cairo run bin/console` runs the console.
 
-From Cairo 0.21, `cairo run public/index.php` serves it as well, and
-`cairo run bin/console` runs the console. The front controller then runs once
-for the whole server, and each PHP thread makes its kernels when the first
-requests need them. `cairo serve public/`, with the folder in place of the
+`cairo run` needs Cairo 0.21, which is the one to run in fiber mode: in 0.20
+and older, requests that wait at the same time could get each other's data
+from a few of PHP's functions. From Cairo 0.12 on,
+`cairo serve public/index.php` serves the app too, and each PHP thread then
+runs the front controller. `cairo run public/`, with the folder in place of the
 file, answers each request with a fresh run of the front controller, as
 PHP-FPM does.
 
@@ -42,7 +45,7 @@ PHP-FPM does.
 is a guide that builds one step by step, and
 [Frameworks](https://cairophp.github.io/docs/docs.html#frameworks) in
 Cairo's documentation has the details. The package's tests run on Cairo
-0.19.0.
+0.21.0.
 
 ## Options
 
@@ -59,14 +62,14 @@ to Symfony's own options:
 | `max_requests` | Cairo's | Requests a thread serves before it is replaced by a fresh one |
 
 ```sh
-APP_RUNTIME_OPTIONS='{"listen":":8000","in_flight":16}' cairo serve public/index.php
+APP_RUNTIME_OPTIONS='{"listen":":8000","in_flight":16}' cairo run public/index.php
 ```
 
 ### With a cairo.yml
 
 From Cairo 0.18 an app can keep its server settings in `cairo.yml` in its
 root (the [cairo CLI](https://github.com/cairophp/cli) writes one with
-`cairo init --symfony`, next to a production `php.ini`), and `cairo serve`
+`cairo init --symfony`, next to a production `php.ini`), and `cairo run`
 in that directory reads it. The kernel is then served on the HTTP server
 the file declares, so its `listen` is where the server is and the `listen`
 option is not used, and what the file sets wins over the options:
